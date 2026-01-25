@@ -58,6 +58,15 @@ describe('iD.Connection', function () {
     });
 
     describe('#loadFromURL', function () {
+        var xmlStub, clock;
+
+        afterEach(function() {
+            if (xmlStub) xmlStub.restore();
+            xmlStub = null;
+            if (clock) clock.restore();
+            clock = null;
+        });
+
         it('loads test data', function (done) {
             c.loadFromURL('data/node.xml', done);
         });
@@ -82,6 +91,29 @@ describe('iD.Connection', function () {
                 expect(entities[0]).to.be.instanceOf(iD.Entity);
                 done();
             });
+        });
+
+        it('times out stalled requests', function(done) {
+            clock = sinon.useFakeTimers();
+
+            var abortSpy = sinon.spy(),
+                request = {};
+
+            request.on = function() { return request; };
+            request.get = function() { return request; };
+            request.abort = abortSpy;
+
+            xmlStub = sinon.stub(d3, 'xml').returns(request);
+
+            c.requestTimeout(10);
+            c.loadFromURL('data/stalled.xml', function(err) {
+                expect(err).to.be.ok;
+                expect(err.timeout).to.equal(true);
+                expect(abortSpy.callCount).to.eql(1);
+                done();
+            });
+
+            clock.tick(11);
         });
     });
 
