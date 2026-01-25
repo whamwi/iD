@@ -10,6 +10,7 @@ iD.Connection = function(useHttps) {
         inflight = {},
         loadedTiles = {},
         tileZoom = 16,
+        requestTimeout = 30000,
         oauth = osmAuth({
             url: protocol + '//www.openstreetmap.org',
             oauth_consumer_key: '5A043yRSEugj4DJ5TljuapfnrflWDte8jTOcWLlT',
@@ -47,11 +48,42 @@ iD.Connection = function(useHttps) {
         return url + '/user/' + username;
     };
 
+    function timedRequest(request, callback) {
+        var done = false,
+            timeoutId;
+
+        function finish(err, dom) {
+            if (done) return;
+            done = true;
+            if (timeoutId) window.clearTimeout(timeoutId);
+            callback(err, dom);
+        }
+
+        request.on('load', function(dom) { finish(null, dom); })
+            .on('error', function(err) { finish(err); });
+
+        if (requestTimeout > 0) {
+            timeoutId = window.setTimeout(function() {
+                var error = new Error('Connection stalled');
+                error.timeout = true;
+                finish(error);
+                if (request.abort) request.abort();
+            }, requestTimeout);
+        }
+
+        request.get();
+        return request;
+    }
+
+    function loadXML(url, callback) {
+        return timedRequest(d3.xml(url), callback);
+    }
+
     connection.loadFromURL = function(url, callback) {
         function done(err, dom) {
             return callback(err, parse(dom));
         }
-        return d3.xml(url).get(done);
+        return loadXML(url, done);
     };
 
     connection.loadEntity = function(id, callback) {
@@ -322,13 +354,12 @@ iD.Connection = function(useHttps) {
     };
 
     connection.status = function(callback) {
-        function done(capabilities) {
+        function done(err, capabilities) {
+            if (err) return callback(err);
             var apiStatus = capabilities.getElementsByTagName('status');
             callback(undefined, apiStatus[0].getAttribute('api'));
         }
-        d3.xml(url + '/api/capabilities').get()
-            .on('load', done)
-            .on('error', callback);
+        loadXML(url + '/api/capabilities', done);
     };
 
     function abortRequest(i) { i.abort(); }
@@ -336,6 +367,12 @@ iD.Connection = function(useHttps) {
     connection.tileZoom = function(_) {
         if (!arguments.length) return tileZoom;
         tileZoom = _;
+        return connection;
+    };
+
+    connection.requestTimeout = function(_) {
+        if (!arguments.length) return requestTimeout;
+        requestTimeout = _;
         return connection;
     };
 
@@ -371,13 +408,19 @@ iD.Connection = function(useHttps) {
             return url + '/api/0.6/map?bbox=' + tile.extent.toParam();
         }
 
-        _.filter(inflight, function(v, i) {
+        var aborted = _.filter(inflight, function(v, i) {
             var wanted = _.find(tiles, function(tile) {
                 return i === tile.id;
             });
             if (!wanted) delete inflight[i];
             return !wanted;
-        }).map(abortRequest);
+        });
+
+        aborted.map(abortRequest);
+
+        if (aborted.length && _.isEmpty(inflight)) {
+            event.loaded();
+        }
 
         tiles.forEach(function(tile) {
             var id = tile.id;
@@ -419,9 +462,13 @@ iD.Connection = function(useHttps) {
 
     connection.flush = function() {
         userDetails = undefined;
+        var hadInflight = !_.isEmpty(inflight);
         _.forEach(inflight, abortRequest);
         loadedTiles = {};
         inflight = {};
+        if (hadInflight) {
+            event.loaded();
+        }
         return connection;
     };
 
